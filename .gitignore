@@ -1,0 +1,10 @@
+# The product's repositories: cloned by `bin/ws sync`, each with its own history.
+/apps/
+# One folder per task, with a git worktree per repo (`bin/ws task create`).
+/.worktrees/
+# Logs and process ids of `bin/ws dev`.
+/.ws/
+# Personal overrides of workspace.yaml.
+/workspace.local.yaml
+__pycache__/
+.DS_Store

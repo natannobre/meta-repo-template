@@ -1,0 +1,41 @@
+# The repositories that make up the product. `bin/ws sync` clones each one
+# into apps/<name>; each keeps its own history, CI and permissions.
+# workspace.local.yaml (gitignored) overrides any of this on your machine.
+#
+# In env, {api.port} is the api's port for the current task, and {db} is
+# the task's name ("main" for apps/ itself), so every task gets its own
+# database and ports.
+
+requires: [node, docker]   # tools `ws doctor` checks
+
+repos:
+  api:                     # orders, carts and shipping quotes (Node, Postgres)
+    url: git@github.com:your-org/store-api.git
+    branch: main
+    port: 3000
+    setup: npm ci && npm run db:setup
+    dev: npm run dev
+    test: npm test
+    env:
+      DATABASE_URL: postgres://localhost:5432/store_api_{db}
+    secrets: [PAYMENTS_TEST_KEY]
+  web:                     # storefront and checkout; calls the api over HTTP
+    url: git@github.com:your-org/store-web.git
+    branch: main
+    port: 5173
+    setup: npm ci
+    dev: npm run dev -- --port $PORT
+    test: npm test
+    env:
+      API_URL: http://localhost:{api.port}
+  worker:                  # emails and background jobs queued by the api
+    url: git@github.com:your-org/store-worker.git
+    branch: main
+    setup: npm ci
+    dev: npm run worker
+    test: npm test
+    env:
+      DATABASE_URL: postgres://localhost:5432/store_api_{db}
+
+guard:
+  local_only: [DATABASE_URL, API_URL]   # ws refuses to run if these point elsewhere

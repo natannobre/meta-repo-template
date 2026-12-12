@@ -1,0 +1,8 @@
+# Copy to workspace.local.yaml (gitignored). It is merged over workspace.yaml
+# on this machine only: use it for a fork, another branch, or a repo you
+# don't need.
+
+repos:
+  web:
+    url: git@github.com:your-user/store-web.git   # your fork
+    branch: redesign
