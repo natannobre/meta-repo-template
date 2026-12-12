@@ -48,11 +48,25 @@ example is a made-up online store with three repositories: `api`, `web` and
 A task, from start to pull requests:
 
 ```bash
-bin/ws task create delivery-date api web   # a worktree per repo, own ports and database
+bin/ws task create delivery-date api web   # a worktree per repo, own ports and database name
 bin/ws dev start delivery-date             # the task's stack, next to any other task's
 bin/ws test --task delivery-date           # every repo's tests, the same way
-bin/ws task remove delivery-date           # refuses if a worktree has uncommitted work
+bin/ws task remove delivery-date --delete-branch   # refuses uncommitted work; deletes merged branches
 ```
+
+Things to know:
+
+- `workspace.yaml` uses a small subset of YAML (nested maps, one-line
+  values, lists, `~` to drop a key in `workspace.local.yaml`), read by
+  `bin/ws` itself so every machine reads it the same way.
+- A task's database is only a name (`{db}` in `env`); each repo's `setup`
+  creates it. Files that `setup` writes should be gitignored in that repo,
+  or every task looks like it has uncommitted work.
+- Ports move by 100 per task, counted per clone of this repository: two
+  clones on one machine need different `port` values in their
+  `workspace.local.yaml`.
+- `dev`, `test`, `each` and task setup refuse to run when a variable listed
+  in `guard.local_only` points to a host that is not this machine.
 
 `bin/ws help` lists every command. Run the CLI's tests with
 `python3 -m unittest discover -s test`.
@@ -62,8 +76,9 @@ bin/ws task remove delivery-date           # refuses if a worktree has uncommitt
 You don't need all of it on day one. Add each level when the previous one
 stops being enough:
 
-1. **A home repo**: `AGENTS.md` with one pointer per repository, and the
-   skills you share in one copy. Nothing else.
+1. **A home repo**: `AGENTS.md` with one pointer per repository, how they
+   talk and a few rules, plus the skills you share, in one copy. Clone your
+   repositories inside it, gitignored.
 2. **Manifest and CLI**: `workspace.yaml` and `bin/ws` with the three
    commands you repeat most.
 3. **Isolated tasks and guardrails**: worktrees, ports and databases per

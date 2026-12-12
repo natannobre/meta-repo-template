@@ -1,8 +1,10 @@
 # Copy to workspace.local.yaml (gitignored). It is merged over workspace.yaml
-# on this machine only: use it for a fork, another branch, or a repo you
-# don't need.
+# on this machine only: use it for another branch, a fork, or to drop a repo
+# you don't need. A new url applies to the next clone; for an existing one,
+# `bin/ws sync` tells you how to switch its origin.
 
 repos:
   web:
     url: git@github.com:your-user/store-web.git   # your fork
     branch: redesign
+  worker: ~                                        # not needed on this machine

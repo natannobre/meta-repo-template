@@ -29,7 +29,8 @@ All from the root, with `bin/ws` (`bin/ws help` lists them):
 
 - `bin/ws sync`: clone or update every repository.
 - `bin/ws task create <name> <repo...>`: an isolated environment for a task
-  (a worktree per repo, its own ports and database).
+  (a worktree per repo, its own ports and database name, then each repo's
+  `setup`). `bin/ws task remove <name> --delete-branch` cleans it up.
 - `bin/ws dev start <task>` and `bin/ws dev stop <task>`: the task's stack.
 - `bin/ws test --task <task>`: every repository's tests, the same way.
 - `bin/ws doctor`: what this machine is missing.
@@ -50,8 +51,9 @@ The skills in `skills/` hold the longer procedures (`implement-ticket`,
 
 ## Rules
 
-- Run nothing against production. `bin/ws` refuses a `DATABASE_URL` or
-  `API_URL` that is not this machine; do not work around it.
+- Run nothing against production. `bin/ws dev`, `test`, `each` and task
+  setup refuse a `DATABASE_URL` or `API_URL` that is not this machine; do not
+  work around it.
 - Never print or commit secrets. `bin/ws doctor` says whether they are set.
 - Keep this file a map. Details go in each repository's `AGENTS.md`, in
   `docs/` or in a skill.

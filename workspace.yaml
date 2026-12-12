@@ -4,7 +4,8 @@
 #
 # In env, {api.port} is the api's port for the current task, and {db} is
 # the task's name ("main" for apps/ itself), so every task gets its own
-# database and ports.
+# ports and database name. The file uses a small YAML subset that bin/ws
+# reads itself: nested maps, one-line values, [inline] or - block lists.
 
 requires: [node, docker]   # tools `ws doctor` checks
 

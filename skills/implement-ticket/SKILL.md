@@ -15,4 +15,4 @@ description: Take a ticket from its description to one pull request per reposito
    check the behavior with the `qa` skill.
 6. Commit in each worktree. Open one pull request per repository with the
    same title; link them to each other and state the merge order.
-7. After the merges: `bin/ws task remove <short-name>`.
+7. After the merges: `bin/ws task remove <short-name> --delete-branch`.

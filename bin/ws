@@ -12,75 +12,139 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 APPS = ROOT / "apps"
 TASKS = ROOT / ".worktrees"
 STATE = ROOT / ".ws"
-SLOT_STEP = 100  # task slot N moves every port by N * 100
+PORT_STEP = 100  # task number N moves every port by N * 100
+
+
+def fail(message):
+    sys.exit(f"ws: {message}")
+
+
+def say(message):
+    print(message, flush=True)
 
 
 # --- manifest -------------------------------------------------------------
+#
+# workspace.yaml uses a small subset of YAML, read by the parser below so
+# that every machine reads it the same way: nested maps by indentation,
+# scalars ('quoted' or "quoted" when they hold # or a leading space),
+# inline lists [a, b], block lists (- item), {} and [] for empty values, and
+# null or ~ (which, in workspace.local.yaml, removes the key).
 
-def parse_yaml(text):
-    """Read the small YAML subset the manifest uses: nested maps by two-space
-    indentation, scalars, inline lists [a, b] and block lists (- item).
-    PyYAML is used instead when it is installed."""
-    try:
-        import yaml  # type: ignore
-        return yaml.safe_load(text) or {}
-    except ImportError:
-        pass
+def strip_comment(line):
+    quote = None
+    for i, char in enumerate(line):
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and (i == 0 or line[i - 1] in " \t"):
+            return line[:i].rstrip()
+    return line.rstrip()
 
-    def scalar(value):
-        value = value.strip()
-        if value.startswith("[") and value.endswith("]"):
-            return [scalar(v) for v in value[1:-1].split(",") if v.strip()]
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-            return value[1:-1]
-        if re.fullmatch(r"-?\d+", value):
-            return int(value)
-        return value
 
+def split_list(text):
+    items, current, quote = [], "", None
+    for char in text:
+        if quote:
+            current += char
+            if char == quote:
+                quote = None
+        elif char in "'\"":
+            quote = char
+            current += char
+        elif char == ",":
+            items.append(current)
+            current = ""
+        else:
+            current += char
+    if current.strip():
+        items.append(current)
+    return items
+
+
+def scalar(value, where):
+    value = value.strip()
+    if value in ("null", "~"):
+        return None
+    if value == "{}":
+        return {}
+    if value.startswith("[") and value.endswith("]"):
+        return [scalar(v, where) for v in split_list(value[1:-1]) if v.strip()]
+    if value.startswith(("|", ">", "{", "&", "*", "!")):
+        fail(f"{where}: this YAML feature is not supported (put plain text in quotes)")
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        return value[1:-1]
+    if re.fullmatch(r"-?\d+", value):
+        return int(value)
+    return value
+
+
+def parse_manifest(text, name="workspace.yaml"):
+    lines = [(n + 1, strip_comment(raw)) for n, raw in enumerate(text.splitlines())]
+    lines = [(n, l) for n, l in lines if l.strip()]
     root = {}
-    stack = [(-1, root)]  # (indent, container)
-    lines = text.splitlines()
-    for number, raw in enumerate(lines):
-        line = re.sub(r"(^|\s)#.*$", "", raw).rstrip()
-        if not line.strip():
-            continue
+    stack = [(-1, root)]  # (indent of the container's children minus one, container)
+    for i, (number, line) in enumerate(lines):
+        where = f"{name} line {number}"
+        if "\t" in line[: len(line) - len(line.lstrip())]:
+            fail(f"{where}: indent with spaces, not tabs")
         indent = len(line) - len(line.lstrip(" "))
-        while stack and indent <= stack[-1][0]:
-            stack.pop()
-        parent = stack[-1][1]
         body = line.strip()
-        if body.startswith("- "):
+        is_item = body == "-" or body.startswith("- ")
+        while True:
+            while indent <= stack[-1][0]:
+                stack.pop()
+            parent = stack[-1][1]
+            # a key back at the indentation of a list's items closes the list
+            if isinstance(parent, list) and not is_item and indent <= stack[-1][0] + 1 and len(stack) > 1:
+                stack.pop()
+                continue
+            break
+        if is_item:
             if not isinstance(parent, list):
-                sys.exit(f"workspace.yaml line {number + 1}: a list item needs a list")
-            parent.append(scalar(body[2:]))
+                fail(f"{where}: a list item here needs a key with an empty value above it")
+            parent.append(scalar(body[1:], where))
             continue
+        if isinstance(parent, list):
+            fail(f"{where}: expected a list item (- value)")
         key, sep, value = body.partition(":")
-        if not sep:
-            sys.exit(f"workspace.yaml line {number + 1}: expected 'key: value'")
-        key = key.strip()
+        if not sep or not key.strip():
+            fail(f"{where}: expected 'key: value'")
+        key = key.strip().strip("'\"")
         if value.strip():
-            parent[key] = scalar(value)
+            parent[key] = scalar(value, where)
             continue
-        following = next((l for l in lines[number + 1:] if l.strip() and not l.strip().startswith("#")), "")
-        child = [] if following.strip().startswith("- ") else {}
-        parent[key] = child
-        stack.append((indent, child))
+        following = lines[i + 1][1] if i + 1 < len(lines) else ""
+        next_indent = len(following) - len(following.lstrip(" "))
+        if following.strip().startswith("-") and next_indent >= indent:
+            parent[key] = []
+            stack.append((next_indent - 1, parent[key]))
+        elif following and next_indent > indent:
+            parent[key] = {}
+            stack.append((indent, parent[key]))
+        else:
+            parent[key] = None
     return root
 
 
 def merge(base, override):
     for key, value in override.items():
-        if isinstance(value, dict) and isinstance(base.get(key), dict):
+        if value is None:
+            base.pop(key, None)
+        elif isinstance(value, dict) and isinstance(base.get(key), dict):
             merge(base[key], value)
         else:
             base[key] = value
@@ -90,21 +154,24 @@ def merge(base, override):
 def manifest():
     path = ROOT / "workspace.yaml"
     if not path.exists():
-        sys.exit("workspace.yaml not found next to bin/")
-    data = parse_yaml(path.read_text())
+        fail("workspace.yaml not found next to bin/")
+    data = parse_manifest(path.read_text())
     local = ROOT / "workspace.local.yaml"
     if local.exists():
-        merge(data, parse_yaml(local.read_text()))
-    data.setdefault("repos", {})
+        merge(data, parse_manifest(local.read_text(), "workspace.local.yaml"))
+    repos = data.get("repos") or {}
+    for name, cfg in repos.items():
+        if not isinstance(cfg, dict) or not cfg.get("url"):
+            fail(f"repo '{name}' needs at least a url")
+    data["repos"] = repos
     return data
 
 
 def pick(data, names):
-    repos = data["repos"]
-    unknown = [n for n in names if n not in repos]
+    unknown = [n for n in names if n not in data["repos"]]
     if unknown:
-        sys.exit(f"unknown repo: {', '.join(unknown)} (known: {', '.join(repos)})")
-    return names or list(repos)
+        fail(f"unknown repo: {', '.join(unknown)} (known: {', '.join(data['repos'])})")
+    return names or list(data["repos"])
 
 
 # --- helpers --------------------------------------------------------------
@@ -112,7 +179,7 @@ def pick(data, names):
 def git(path, *args, check=True):
     result = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True)
     if check and result.returncode != 0:
-        sys.exit(f"git {' '.join(args)} failed in {path}:\n{result.stderr.strip()}")
+        fail(f"git {' '.join(args)} failed in {path}:\n{result.stderr.strip()}")
     return result.stdout.strip()
 
 
@@ -120,54 +187,61 @@ def is_dirty(path):
     return bool(git(path, "status", "--porcelain"))
 
 
-def say(message):
-    print(message, flush=True)
+def task_name(text):
+    name = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    if not name:
+        fail(f"'{text}' is not a usable task name: use letters, digits and dashes")
+    return name
 
 
-def slug(text):
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+def port_in_use(port):
+    with socket.socket() as s:
+        s.settimeout(0.3)
+        return s.connect_ex(("127.0.0.1", port)) == 0
 
 
 # --- tasks: isolated environments ----------------------------------------
+#
+# Each task has a folder in .worktrees/ with a git worktree per repo and a
+# number (1, 2, ...). Its ports are the manifest's plus number * 100, and
+# {db} in env becomes the task's name, so tasks never share a port or a
+# database. "main" is apps/ itself, number 0.
 
 def task_dir(task):
     return TASKS / task
 
 
-def task_slot(task):
+def task_number(task):
     if task == "main":
         return 0
-    slot_file = task_dir(task) / "slot"
-    if not slot_file.exists():
-        sys.exit(f"no task named '{task}' (see: ws task list)")
-    return int(slot_file.read_text())
+    path = task_dir(task) / "number"
+    if not path.is_file():
+        fail(f"no task named '{task}' (see: ws task list)")
+    return int(path.read_text())
 
 
-def free_slot():
-    used = {int(p.read_text()) for p in TASKS.glob("*/slot")}
-    slot = 1
-    while slot in used:
-        slot += 1
-    return slot
+def free_number():
+    used = {int(p.read_text()) for p in TASKS.glob("*/number") if p.read_text().strip().isdigit()}
+    number = 1
+    while number in used:
+        number += 1
+    return number
 
 
 def checkout(repo, task):
-    """Where a repo lives for a task: apps/<repo>, or the task's worktree."""
-    if task == "main":
-        return APPS / repo
-    return task_dir(task) / repo
+    return APPS / repo if task == "main" else task_dir(task) / repo
 
 
 def environment(data, repo, task):
-    """The variables a repo runs with: its port moved by the task's slot,
+    """The variables a repo runs with: its port moved by the task's number,
     and its env templates filled in ({api.port}, {task}, {db})."""
-    slot = task_slot(task)
-    ports = {name: int(cfg["port"]) + slot * SLOT_STEP
-             for name, cfg in data["repos"].items() if "port" in cfg}
+    number = task_number(task)
+    ports = {name: int(cfg["port"]) + number * PORT_STEP
+             for name, cfg in data["repos"].items() if cfg.get("port")}
     values = {"task": task, "db": task.replace("-", "_")}
     for name, port in ports.items():
         values[f"{name}.port"] = str(port)
-    env = {"WS_TASK": task, "WS_SLOT": str(slot)}
+    env = {"WS_TASK": task, "WS_TASK_NUMBER": str(number)}
     if repo in ports:
         env["PORT"] = str(ports[repo])
     for key, template in (data["repos"][repo].get("env") or {}).items():
@@ -175,17 +249,103 @@ def environment(data, repo, task):
     return env
 
 
-def guard_local(data, env, repo):
+def hosts_in(value):
+    """Every host a connection setting could point to: URL hosts (with or
+    without a scheme), host= in a query string, and libpq-style host=..."""
+    hosts = set()
+    if "://" in value:
+        parsed = urlparse(value)
+    elif not re.search(r"\s|=", value):
+        parsed = urlparse(f"//{value}")  # host:port/path without a scheme
+    else:
+        parsed = urlparse("")
+    if parsed.hostname:
+        hosts.add(parsed.hostname)
+    for name, values in parse_qs(parsed.query).items():
+        if name.lower() in ("host", "hostaddr", "server"):
+            hosts.update(v for v in values if not v.startswith("/"))
+    hosts.update(h for h in re.findall(r"(?:^|\s)(?:host|hostaddr)\s*=\s*'?([^\s']+)", value)
+                 if not h.startswith("/"))
+    return {h.strip("[]").lower() for h in hosts if h}
+
+
+def guard_local(data, env, what):
     """Refuse to run against anything that is not this machine."""
-    allowed = set((data.get("guard") or {}).get("local_hosts") or ["localhost", "127.0.0.1", "::1"])
-    for key in (data.get("guard") or {}).get("local_only") or []:
-        value = env.get(key) or os.environ.get(key)
+    guard = data.get("guard") or {}
+    allowed = set(guard.get("local_hosts") or ["localhost", "127.0.0.1", "::1"])
+    for key in guard.get("local_only") or []:
+        value = env.get(key, os.environ.get(key))
         if not value:
             continue
-        host = urlparse(value).hostname
-        if host and host not in allowed:
-            sys.exit(f"refused: {repo} would run with {key} pointing to '{host}', "
-                     f"not this machine. The workspace only runs locally.")
+        remote = sorted(hosts_in(value) - allowed)
+        if remote:
+            fail(f"refused: {what} would run with {key} pointing to {', '.join(remote)}, "
+                 f"not this machine. The workspace only runs locally.")
+
+
+# --- running services -----------------------------------------------------
+#
+# `ws dev` starts each repo's dev command in its own process group and
+# records the group id and the leader's start time. Before signalling, it
+# checks that the group still belongs to us, so a reused process id after a
+# reboot is never killed.
+
+def pid_file(task, repo):
+    return STATE / "run" / task / f"{repo}.pid"
+
+
+def started_at(pid):
+    result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
+    return result.stdout.strip()
+
+
+def group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
+def running(task, repo):
+    """The process group of a repo's dev command, or None. Cleans up stale
+    records: a dead group, or a leader id now used by another program."""
+    path = pid_file(task, repo)
+    if not path.is_file():
+        return None
+    parts = path.read_text().split("\n", 1)
+    if not parts[0].strip().isdigit():
+        path.unlink()
+        return None
+    pgid, recorded = int(parts[0]), (parts[1].strip() if len(parts) > 1 else "")
+    leader_start = started_at(pgid)
+    if leader_start and leader_start != recorded:
+        path.unlink()  # that id now belongs to another program
+        return None
+    if not group_alive(pgid):
+        path.unlink()
+        return None
+    return pgid
+
+
+def stop_services(task):
+    for path in list((STATE / "run" / task).glob("*.pid")):
+        repo = path.stem
+        pgid = running(task, repo)
+        if not pgid:
+            continue
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+            for _ in range(50):
+                if not group_alive(pgid):
+                    break
+                time.sleep(0.1)
+            else:
+                os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        path.unlink(missing_ok=True)
+        say(f"{repo}: stopped")
 
 
 # --- commands -------------------------------------------------------------
@@ -201,17 +361,26 @@ def cmd_sync(args):
         branch = cfg.get("branch", "main")
         if not path.exists():
             say(f"{repo}: cloning {cfg['url']}")
-            subprocess.run(["git", "clone", "--branch", branch, cfg["url"], str(path)], check=True)
+            if subprocess.run(["git", "clone", "--branch", branch, cfg["url"], str(path)]).returncode != 0:
+                fail(f"{repo}: clone failed (check the url and your access)")
             continue
+        origin = git(path, "remote", "get-url", "origin", check=False)
+        if origin and origin != cfg["url"]:
+            say(f"{repo}: origin is {origin}, the manifest says {cfg['url']} "
+                f"(to switch: git -C apps/{repo} remote set-url origin {cfg['url']})")
         git(path, "fetch", "--prune", "origin")
         current = git(path, "branch", "--show-current")
         if current != branch or is_dirty(path):
             say(f"{repo}: fetched (left alone: on '{current or 'detached'}'"
                 f"{', with local changes' if is_dirty(path) else ''})")
             continue
-        result = subprocess.run(["git", "-C", str(path), "merge", "--ff-only", f"origin/{branch}"],
-                                capture_output=True, text=True)
-        say(f"{repo}: {'up to date' if 'Already' in result.stdout else 'updated' if result.returncode == 0 else 'diverged from origin, left alone'}")
+        before = git(path, "rev-parse", "HEAD")
+        merged = subprocess.run(["git", "-C", str(path), "merge", "--ff-only", "-q", f"origin/{branch}"],
+                                capture_output=True, text=True).returncode == 0
+        if not merged:
+            say(f"{repo}: diverged from origin/{branch}, left alone")
+        else:
+            say(f"{repo}: {'up to date' if git(path, 'rev-parse', 'HEAD') == before else 'updated'}")
 
 
 def cmd_status(args):
@@ -228,108 +397,116 @@ def cmd_status(args):
 
 
 def cmd_each(args):
-    if "--" not in args:
-        sys.exit("use: ws each [repo...] -- <command>")
+    if "--" not in args or args.index("--") == len(args) - 1:
+        fail("use: ws each [repo...] -- <command>")
     split = args.index("--")
     data = manifest()
+    guard_local(data, {}, "this command")
     failed = []
     for repo in pick(data, args[:split]):
+        if not (APPS / repo).exists():
+            say(f"--- {repo}: not cloned, skipped")
+            continue
         say(f"--- {repo}")
         if subprocess.run(args[split + 1:], cwd=APPS / repo).returncode != 0:
             failed.append(repo)
     if failed:
-        sys.exit(f"failed in: {', '.join(failed)}")
+        fail(f"failed in: {', '.join(failed)}")
+
+
+def task_create(data, rest):
+    if len(rest) < 2:
+        fail("use: ws task create <name> <repo...>")
+    task, repos = task_name(rest[0]), pick(data, rest[1:])
+    if task == "main" or task_dir(task).exists():
+        fail(f"task '{task}' already exists")
+    missing = [r for r in repos if not (APPS / r).exists()]
+    if missing:
+        fail(f"not cloned: {', '.join(missing)} (run: ws sync)")
+    taken = [r for r in repos if git(APPS / r, "branch", "--list", f"task/{task}")]
+    if taken:
+        fail(f"branch task/{task} already exists in {', '.join(taken)}: pick another name, "
+             f"or delete it there once merged (git branch -d task/{task})")
+    for repo in repos:
+        git(APPS / repo, "fetch", "origin", data["repos"][repo].get("branch", "main"))
+    task_dir(task).mkdir(parents=True)
+    (task_dir(task) / "number").write_text(str(free_number()))
+    created = []
+    try:
+        for repo in repos:
+            base = data["repos"][repo].get("branch", "main")
+            git(APPS / repo, "worktree", "add", "--no-track", "-b", f"task/{task}",
+                str(checkout(repo, task)), f"origin/{base}")
+            created.append(repo)
+            say(f"{repo}: worktree {checkout(repo, task).relative_to(ROOT)} on task/{task}")
+    except SystemExit:
+        for repo in created:  # undo, so a failed create leaves nothing behind
+            git(APPS / repo, "worktree", "remove", "--force", str(checkout(repo, task)), check=False)
+            git(APPS / repo, "branch", "-D", f"task/{task}", check=False)
+        shutil.rmtree(task_dir(task), ignore_errors=True)
+        raise
+    for repo in repos:
+        setup = data["repos"][repo].get("setup")
+        if setup:
+            env = environment(data, repo, task)
+            guard_local(data, env, f"{repo} setup")
+            say(f"{repo}: {setup}")
+            if subprocess.run(str(setup), shell=True, cwd=checkout(repo, task), env={**os.environ, **env}).returncode != 0:
+                fail(f"{repo}: setup failed; fix it and run it again in {checkout(repo, task).relative_to(ROOT)}")
+    say(f"task '{task}' is ready (number {task_number(task)}): ws dev start {task}")
+
+
+def task_remove(rest):
+    if not rest or rest[0].startswith("--"):
+        fail("use: ws task remove <name> [--force] [--delete-branch]")
+    task = task_name(rest[0])
+    if task == "main":
+        fail("'main' is apps/ itself, not a task")
+    task_number(task)
+    force, delete_branch = "--force" in rest, "--delete-branch" in rest
+    worktrees = [p for p in task_dir(task).iterdir() if (p / ".git").exists()]
+    dirty = [p.name for p in worktrees if is_dirty(p)]
+    if dirty and not force:
+        fail(f"refused: uncommitted changes in {', '.join(dirty)}. "
+             f"Commit or stash them, or pass --force to discard them.")
+    stop_services(task)
+    for path in worktrees:
+        git(APPS / path.name, "worktree", "remove", *(["--force"] if force else []), str(path))
+        note = "branch task/{} kept".format(task)
+        if delete_branch:
+            deleted = subprocess.run(["git", "-C", str(APPS / path.name), "branch", "-d", f"task/{task}"],
+                                     capture_output=True, text=True).returncode == 0
+            note = f"branch task/{task} deleted" if deleted else f"branch task/{task} kept: not merged yet"
+        say(f"{path.name}: worktree removed ({note})")
+    target = task_dir(task)
+    if target.parent == TASKS and target != TASKS:
+        shutil.rmtree(target)
 
 
 def cmd_task(args):
     data = manifest()
     action, rest = (args[0], args[1:]) if args else ("list", [])
     if action == "list":
-        tasks = sorted(p.parent.name for p in TASKS.glob("*/slot"))
+        tasks = sorted(p.parent.name for p in TASKS.glob("*/number"))
         if not tasks:
             say("no tasks (create one: ws task create <name> <repo...>)")
         for task in tasks:
             repos = sorted(p.name for p in task_dir(task).iterdir() if (p / ".git").exists())
-            say(f"{task:<24} slot {task_slot(task)}  {', '.join(repos)}")
-        return
-    if action == "create":
-        if len(rest) < 2:
-            sys.exit("use: ws task create <name> <repo...>")
-        task, repos = slug(rest[0]), pick(data, rest[1:])
-        if task == "main" or task_dir(task).exists():
-            sys.exit(f"task '{task}' already exists")
-        missing = [r for r in repos if not (APPS / r).exists()]
-        if missing:
-            sys.exit(f"not cloned: {', '.join(missing)} (run: ws sync)")
-        task_dir(task).mkdir(parents=True)
-        (task_dir(task) / "slot").write_text(str(free_slot()))
-        for repo in repos:
-            base = data["repos"][repo].get("branch", "main")
-            git(APPS / repo, "fetch", "origin", base)
-            git(APPS / repo, "worktree", "add", "--no-track", "-b", f"task/{task}", str(checkout(repo, task)), f"origin/{base}")
-            say(f"{repo}: worktree {checkout(repo, task).relative_to(ROOT)} on task/{task}")
-        for repo in repos:
-            setup = data["repos"][repo].get("setup")
-            if setup:
-                env = environment(data, repo, task)
-                guard_local(data, env, repo)
-                say(f"{repo}: {setup}")
-                if subprocess.run(setup, shell=True, cwd=checkout(repo, task), env={**os.environ, **env}).returncode != 0:
-                    sys.exit(f"{repo}: setup failed; fix it and run it again in {checkout(repo, task).relative_to(ROOT)}")
-        say(f"task '{task}' is ready in slot {task_slot(task)}: ws dev start {task}")
-        return
-    if action == "remove":
-        if not rest:
-            sys.exit("use: ws task remove <name> [--force]")
-        task, force = slug(rest[0]), "--force" in rest
-        task_slot(task)
-        stop_services(task)
-        worktrees = [p for p in task_dir(task).iterdir() if (p / ".git").exists()]
-        dirty = [p.name for p in worktrees if is_dirty(p)]
-        if dirty and not force:
-            sys.exit(f"refused: uncommitted changes in {', '.join(dirty)}. "
-                     f"Commit or stash them, or pass --force to discard them.")
-        for path in worktrees:
-            git(APPS / path.name, "worktree", "remove", *(["--force"] if force else []), str(path))
-            say(f"{path.name}: worktree removed (branch task/{task} kept)")
-        shutil.rmtree(task_dir(task))
-        return
-    sys.exit("use: ws task list | create <name> <repo...> | remove <name> [--force]")
-
-
-def pid_file(task, repo):
-    return STATE / "run" / task / f"{repo}.pid"
-
-
-def running(task, repo):
-    path = pid_file(task, repo)
-    if not path.exists():
-        return None
-    pid = int(path.read_text())
-    try:
-        os.kill(pid, 0)
-        return pid
-    except OSError:
-        path.unlink()
-        return None
-
-
-def stop_services(task):
-    for path in list((STATE / "run" / task).glob("*.pid")):
-        pid = running(task, path.stem)
-        if pid:
-            os.killpg(pid, signal.SIGTERM)
-            say(f"{path.stem}: stopped")
-        path.unlink(missing_ok=True)
+            say(f"{task:<24} number {task_number(task)}  {', '.join(repos)}")
+    elif action == "create":
+        task_create(data, rest)
+    elif action == "remove":
+        task_remove(rest)
+    else:
+        fail("use: ws task list | create <name> <repo...> | remove <name> [--force] [--delete-branch]")
 
 
 def cmd_dev(args):
     """Start, stop or show the stack of a task ('main' is apps/ itself)."""
     data = manifest()
-    action = args[0] if args and args[0] in ("start", "stop", "status") else "start"
-    rest = args[1:] if args and args[0] in ("start", "stop", "status") else args
-    task = slug(rest[0]) if rest else "main"
-    task_slot(task)
+    action, rest = (args[0], args[1:]) if args and args[0] in ("start", "stop", "status") else ("start", args)
+    task = task_name(rest[0]) if rest else "main"
+    task_number(task)
     if action == "stop":
         stop_services(task)
         return
@@ -338,21 +515,24 @@ def cmd_dev(args):
         if not path.exists() or not cfg.get("dev"):
             continue
         env = environment(data, repo, task)
-        pid = running(task, repo)
+        pgid = running(task, repo)
+        port = env.get("PORT", "-")
         if action == "status":
-            say(f"{repo:<12} {'running' if pid else 'stopped':<8} port {env.get('PORT', '-')}")
+            say(f"{repo:<12} {'running' if pgid else 'stopped':<8} port {port}")
             continue
-        if pid:
-            say(f"{repo}: already running on port {env.get('PORT', '-')}")
+        if pgid:
+            say(f"{repo}: already running on port {port}")
             continue
         guard_local(data, env, repo)
+        if port != "-" and port_in_use(int(port)):
+            fail(f"{repo}: port {port} is already in use by another program")
         log = STATE / "logs" / task / f"{repo}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         pid_file(task, repo).parent.mkdir(parents=True, exist_ok=True)
-        process = subprocess.Popen(cfg["dev"], shell=True, cwd=path, env={**os.environ, **env},
+        process = subprocess.Popen(str(cfg["dev"]), shell=True, cwd=path, env={**os.environ, **env},
                                    stdout=log.open("a"), stderr=subprocess.STDOUT, start_new_session=True)
-        pid_file(task, repo).write_text(str(process.pid))
-        say(f"{repo}: started on port {env.get('PORT', '-')} (log: {log.relative_to(ROOT)})")
+        pid_file(task, repo).write_text(f"{process.pid}\n{started_at(process.pid)}\n")
+        say(f"{repo}: started on port {port} (log: {log.relative_to(ROOT)})")
 
 
 def cmd_test(args):
@@ -361,8 +541,10 @@ def cmd_test(args):
     task = "main"
     if "--task" in args:
         i = args.index("--task")
-        task, args = slug(args[i + 1]), args[:i] + args[i + 2:]
-    task_slot(task)
+        if i + 1 >= len(args):
+            fail("use: ws test [--task <name>] [repo...]")
+        task, args = task_name(args[i + 1]), args[:i] + args[i + 2:]
+    task_number(task)
     results = {}
     for repo in pick(data, args):
         cfg, path = data["repos"][repo], checkout(repo, task)
@@ -372,8 +554,10 @@ def cmd_test(args):
         guard_local(data, env, repo)
         say(f"--- {repo}: {cfg['test']}")
         started = time.time()
-        code = subprocess.run(cfg["test"], shell=True, cwd=path, env={**os.environ, **env}).returncode
+        code = subprocess.run(str(cfg["test"]), shell=True, cwd=path, env={**os.environ, **env}).returncode
         results[repo] = (code, time.time() - started)
+    if not results:
+        fail(f"nothing to test: no repo with a test command in {'apps/' if task == 'main' else f'task {task}'}")
     say("")
     for repo, (code, seconds) in results.items():
         say(f"{repo:<12} {'pass' if code == 0 else 'FAIL'}  {seconds:.1f}s")
@@ -391,8 +575,8 @@ def cmd_doctor(args):
         say(f"{'ok  ' if ok else 'FAIL'} {message}{'' if ok or not hint else f'  ({hint})'}")
         problems += 0 if ok else 1
 
-    for tool in ["git", *((data.get("requires") or []))]:
-        check(shutil.which(tool) is not None, f"{tool} installed", f"install {tool}")
+    for tool in ["git", *(data.get("requires") or [])]:
+        check(shutil.which(str(tool)) is not None, f"{tool} installed", f"install {tool}")
     for repo, cfg in data["repos"].items():
         check((APPS / repo).exists(), f"{repo} cloned", f"ws sync {repo}")
         for var in cfg.get("secrets") or []:
@@ -405,12 +589,16 @@ HELP = """ws: the workspace CLI (reads workspace.yaml, then workspace.local.yaml
   ws sync [repo...]                    clone missing repos into apps/, update clean ones
   ws status [repo...]                  branch, clean or dirty, behind/ahead
   ws each [repo...] -- <command>       run a command in each repo
-  ws task create <name> <repo...>      worktrees for a task, its own ports and database, then setup
+  ws task create <name> <repo...>      worktrees for a task, its own ports and database name, then setup
   ws task list                         tasks and their repos
-  ws task remove <name> [--force]      stop and remove a task's worktrees (refuses dirty ones)
+  ws task remove <name> [--force] [--delete-branch]
+                                       stop and remove a task (refuses uncommitted work)
   ws dev [start|stop|status] [task]    the stack of a task ('main' is apps/ itself)
   ws test [--task <name>] [repo...]    each repo's tests, the same way, with a summary
   ws doctor                            check this machine (never prints secret values)
+
+dev, test, each and task setup refuse to run when a variable listed in
+guard.local_only points to a host that is not this machine.
 """
 
 COMMANDS = {"sync": cmd_sync, "status": cmd_status, "each": cmd_each, "task": cmd_task,
