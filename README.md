@@ -15,7 +15,6 @@ example is a made-up online store with three repositories: `api`, `web` and
 ```text
 .
 ├── AGENTS.md                    # the map agents read: repos, how they talk, commands, rules
-├── CLAUDE.md                    # one line, @AGENTS.md, so Claude Code reads the same map
 ├── workspace.yaml               # the manifest: repos, branches, ports, commands, env
 ├── workspace.local.yaml.example # your machine's overrides (copy to workspace.local.yaml)
 ├── bin/
@@ -51,11 +50,20 @@ A task, from start to pull requests:
 bin/ws task create delivery-date api web   # a worktree per repo, own ports and database name
 bin/ws dev start delivery-date             # the task's stack, next to any other task's
 bin/ws test --task delivery-date           # every repo's tests, the same way
-bin/ws task remove delivery-date --delete-branch   # refuses uncommitted work; deletes merged branches
+bin/ws task remove delivery-date --delete-branch   # refuses uncommitted work; deletes branches already merged
 ```
 
 Things to know:
 
+- There is no `CLAUDE.md` on purpose. Claude Code (v2.1.277 or later) and
+  Codex both read `AGENTS.md` themselves, and Claude Code also reads a
+  repository's own `AGENTS.md` when it opens a file there. A `CLAUDE.md` at
+  the root would turn that off: Claude Code then reads `CLAUDE.md` files
+  only. On older Claude Code versions, add a `CLAUDE.md` containing
+  `@AGENTS.md`.
+- `--delete-branch` uses `git branch -d`, so it deletes a task branch only
+  when your local checkout already contains it (run `bin/ws sync` first; a
+  squash merge is not detected, and the branch is kept).
 - `workspace.yaml` uses a small subset of YAML (nested maps, one-line
   values, lists, `~` to drop a key in `workspace.local.yaml`), read by
   `bin/ws` itself so every machine reads it the same way.
