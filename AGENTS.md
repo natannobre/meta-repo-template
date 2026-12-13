@@ -51,6 +51,8 @@ The skills in `skills/` hold the longer procedures (`implement-ticket`,
 
 ## Rules
 
+- Use `bin/ws` before running a repository's commands by hand: it sets the
+  task's ports and database name and runs the guard.
 - Run nothing against production. `bin/ws dev`, `test`, `each` and task
   setup refuse a `DATABASE_URL` or `API_URL` that is not this machine; do not
   work around it.
