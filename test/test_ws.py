@@ -48,7 +48,7 @@ class Workspace(unittest.TestCase):
             src = self.tmp / "src" / name
             src.mkdir(parents=True)
             (src / "README.md").write_text(name)
-            (src / ".gitignore").write_text(".setup-done\n")  # setup output is ignored, as in a real repo
+            (src / ".gitignore").write_text(".setup-done\n.env\n")  # setup output and secrets are ignored, as in a real repo
             sh("git", "init", "-q", "-b", "main", cwd=src)
             sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init", cwd=src)
             sh("git", "add", ".", cwd=src)
@@ -66,6 +66,7 @@ repos:
     env:
       DATABASE_URL: postgres://localhost:5432/store_api_{{db}}
     secrets: [PAYMENTS_TEST_KEY]
+    local_files: [.env]
   web:
     url: {remotes / 'web.git'}
     port: {free_port()}
@@ -202,9 +203,36 @@ guard:
 
     def test_doctor_says_a_secret_is_set_without_printing_it(self):
         self.ws("sync")
+        (self.root / "apps" / "api" / ".env").write_text("X=1\n")
         out = self.ws("doctor", env={"PAYMENTS_TEST_KEY": "s3cr3t-value"}).stdout
         self.assertIn("PAYMENTS_TEST_KEY is set", out)
         self.assertNotIn("s3cr3t-value", out)
+
+    def test_a_task_gets_a_copy_of_the_local_files(self):
+        self.ws("sync")
+        (self.root / "apps" / "api" / ".env").write_text("PAYMENTS_TEST_KEY=s3cr3t\n")
+        out = self.ws("task", "create", "t1", "api").stdout
+        self.assertIn("copied .env", out)
+        self.assertNotIn("s3cr3t", out)
+        self.assertEqual((self.root / ".worktrees" / "t1" / "api" / ".env").read_text(), "PAYMENTS_TEST_KEY=s3cr3t\n")
+
+    def test_a_local_file_git_would_track_is_refused_and_the_task_undone(self):
+        self.ws("sync")
+        (self.root / "workspace.local.yaml").write_text("repos:\n  api:\n    local_files: [README.md]\n")
+        refused = self.ws("task", "create", "t1", "api", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("does not ignore README.md", refused.stderr)
+        self.assertFalse((self.root / ".worktrees" / "t1").exists())
+        branches = subprocess.run(["git", "-C", str(self.root / "apps" / "api"), "branch", "--list", "task/t1"],
+                                  capture_output=True, text=True).stdout
+        self.assertEqual(branches.strip(), "")
+
+    def test_doctor_names_a_missing_local_file(self):
+        self.ws("sync")
+        out = self.ws("doctor", check=False).stdout
+        self.assertIn("FAIL api: .env is in apps/api", out)
+        (self.root / "apps" / "api" / ".env").write_text("X=1\n")
+        self.assertIn("ok   api: .env is in apps/api", self.ws("doctor", check=False).stdout)
 
     def test_an_unusable_task_name_is_refused_and_deletes_nothing(self):
         self.ws("sync")

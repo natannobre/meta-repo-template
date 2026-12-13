@@ -47,7 +47,7 @@ All from the root, with `bin/ws` (`bin/ws help` lists them):
    order.
 
 The skills in `skills/` hold the longer procedures (`implement-ticket`,
-`qa`).
+`qa`, and `setup-workspace` to add a repository).
 
 ## Rules
 

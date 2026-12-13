@@ -24,6 +24,7 @@ yours; `bin/ws sync` stops with a clone error on the placeholders.
 ├── bin/
 │   └── ws                       # the CLI: one Python file, standard library only
 ├── skills/                      # procedures agents load when needed
+│   ├── setup-workspace/SKILL.md # turns this template into your product's workspace
 │   ├── implement-ticket/SKILL.md
 │   └── qa/SKILL.md
 ├── .claude/skills/              # links to skills/ for Claude Code
@@ -36,6 +37,24 @@ yours; `bin/ws sync` stops with a clone error on the placeholders.
 ```
 
 ## Use it
+
+The quickest way is to paste this into Claude Code or Codex, with the paths
+of your own repositories:
+
+```text
+Clone https://github.com/natannobre/meta-repo-template into ~/code/my-workspace
+and follow its skills/setup-workspace/SKILL.md. My repositories are:
+- /absolute/path/to/repo-one
+- /absolute/path/to/repo-two
+```
+
+The `setup-workspace` skill reads your repositories without changing them,
+rewrites the manifest, the map and the docs for your product, and brings over
+the files git ignores, such as `.env`, without reading them. Then it clones
+everything into `apps/` and runs a trial task. It asks before the trial and
+before committing, and never pushes.
+
+By hand:
 
 1. Click "Use this template" (or clone it), then replace the three repos in
    `workspace.yaml` with yours: URL, branch, port, and the `setup`, `dev` and
@@ -71,6 +90,10 @@ Things to know:
 - `workspace.yaml` uses a small subset of YAML (nested maps, one-line
   values, lists, `~` to drop a key in `workspace.local.yaml`), read by
   `bin/ws` itself so every machine reads it the same way.
+- Files a repo needs that git ignores (`.env`, local keys) go in its
+  `local_files`. Put them in `apps/<repo>` once; every task's worktree gets a
+  copy, `bin/ws` refuses a file git would track, and `bin/ws doctor` names
+  the ones missing. Secrets kept in your shell go in `secrets` instead.
 - A task's database is only a name (`{db}` in `env`); each repo's `setup`
   creates it. Files that `setup` writes should be gitignored in that repo,
   or every task looks like it has uncommitted work.

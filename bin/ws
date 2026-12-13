@@ -232,6 +232,26 @@ def checkout(repo, task):
     return APPS / repo if task == "main" else task_dir(task) / repo
 
 
+# local_files are the files a repo needs that git ignores, so a clone or a
+# worktree never has them: .env files, local keys. You put them in apps/<repo>
+# once; every task's worktree gets a copy. A file git would track is refused,
+# so a secret never ends up in a commit.
+
+def copy_local_files(data, repo, task):
+    for name in data["repos"][repo].get("local_files") or []:
+        if Path(name).is_absolute() or ".." in Path(name).parts:
+            fail(f"{repo}: local_files takes paths inside the repo, not '{name}'")
+        source, target = APPS / repo / name, checkout(repo, task) / name
+        if not source.is_file():
+            say(f"{repo}: {name} is not in apps/{repo}, not copied (see: ws doctor)")
+            continue
+        if subprocess.run(["git", "-C", str(checkout(repo, task)), "check-ignore", "-q", name]).returncode != 0:
+            fail(f"{repo}: git does not ignore {name}, so it could be committed; add it to that repo's .gitignore")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        say(f"{repo}: copied {name} from apps/{repo}")
+
+
 def environment(data, repo, task):
     """The variables a repo runs with: its port moved by the task's number,
     and its env templates filled in ({api.port}, {task}, {db})."""
@@ -439,6 +459,8 @@ def task_create(data, rest):
                 str(checkout(repo, task)), f"origin/{base}")
             created.append(repo)
             say(f"{repo}: worktree {checkout(repo, task).relative_to(ROOT)} on task/{task}")
+        for repo in repos:
+            copy_local_files(data, repo, task)
     except SystemExit:
         for repo in created:  # undo, so a failed create leaves nothing behind
             git(APPS / repo, "worktree", "remove", "--force", str(checkout(repo, task)), check=False)
@@ -579,6 +601,10 @@ def cmd_doctor(args):
         check(shutil.which(str(tool)) is not None, f"{tool} installed", f"install {tool}")
     for repo, cfg in data["repos"].items():
         check((APPS / repo).exists(), f"{repo} cloned", f"ws sync {repo}")
+        if (APPS / repo).exists():
+            for name in cfg.get("local_files") or []:
+                check((APPS / repo / name).is_file(), f"{repo}: {name} is in apps/{repo}",
+                      "copy it from your own clone or ask a teammate; it is never committed")
         for var in cfg.get("secrets") or []:
             check(bool(os.environ.get(var)), f"{repo}: {var} is set", "export it in your shell")
     sys.exit(1 if problems else 0)
@@ -589,7 +615,8 @@ HELP = """ws: the workspace CLI (reads workspace.yaml, then workspace.local.yaml
   ws sync [repo...]                    clone missing repos into apps/, update clean ones
   ws status [repo...]                  branch, clean or dirty, behind/ahead
   ws each [repo...] -- <command>       run a command in each repo
-  ws task create <name> <repo...>      worktrees for a task, its own ports and database name, then setup
+  ws task create <name> <repo...>      worktrees for a task, its own ports and database name,
+                                       a copy of each repo's local_files, then setup
   ws task list                         tasks and their repos
   ws task remove <name> [--force] [--delete-branch]
                                        stop and remove a task (refuses uncommitted work)

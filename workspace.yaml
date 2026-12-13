@@ -19,7 +19,8 @@ repos:
     test: npm test
     env:
       DATABASE_URL: postgres://localhost:5432/store_api_{db}
-    secrets: [PAYMENTS_TEST_KEY]
+    secrets: [PAYMENTS_TEST_KEY]   # kept in your shell; `ws doctor` checks it
+    local_files: [.env]            # gitignored; copied from apps/api into each task
   web:                     # storefront and checkout; calls the api over HTTP
     url: git@github.com:your-org/store-web.git
     branch: main
