@@ -1,6 +1,6 @@
 ---
 name: setup-workspace
-description: Turn this template into the meta-repository of your own product. Reads the repositories you point to by absolute path, writes the manifest, the map and the docs, brings over the files git ignores (.env, local keys) without reading them, clones everything into apps/ and proves the commands work. Use right after cloning the template, or to add a repository to the workspace later.
+description: Turn this template into the meta-repository of your own product. Reads the repositories you point to by absolute path, writes the manifest, the map and the docs, clones everything into apps/, copies the files git ignores (.env, local keys) without reading their values, and proves the commands work. Use right after cloning the template, or to add a repository to the workspace later.
 ---
 
 # Set up this workspace

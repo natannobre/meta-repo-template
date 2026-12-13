@@ -49,10 +49,10 @@ and follow its skills/setup-workspace/SKILL.md. My repositories are:
 - /absolute/path/to/repo-two
 ```
 
-The `setup-workspace` skill reads your repositories without changing them,
-rewrites the manifest, the map and the docs for your product, and brings over
-the files git ignores, such as `.env`, without reading them. Then it clones
-everything into `apps/` and runs a trial task. It asks before the trial and
+The `setup-workspace` skill reads your repositories without changing them and
+rewrites the manifest, the map and the docs for your product. It clones
+everything into `apps/`, copies the files git ignores, such as `.env`, without
+reading their values, and runs a trial task. It asks before the trial and
 before committing, and never pushes.
 
 By hand:

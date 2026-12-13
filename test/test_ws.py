@@ -222,6 +222,19 @@ guard:
         self.assertIn("refused", refused.stderr)
         self.assertIn("db.prod.example.com", refused.stderr)
 
+    def test_guard_refuses_before_starting_or_testing_any_repo(self):
+        self.ws("sync")
+        (self.root / "workspace.local.yaml").write_text(
+            "repos:\n  web:\n    dev: exec python3 -m http.server $PORT --bind 127.0.0.1\n")
+        remote = {"DATABASE_URL": "postgres://db.prod.example.com/store"}  # api's own value is local; web inherits this one
+        refused = self.ws("dev", "start", check=False, env=remote)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertNotIn("started", refused.stdout)
+        self.assertFalse((self.root / ".ws" / "run" / "main" / "api.pid").exists())
+        refused = self.ws("test", check=False, env=remote)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertNotIn("--- api", refused.stdout)
+
     def test_doctor_says_a_secret_is_set_without_printing_it(self):
         self.ws("sync")
         (self.root / "apps" / "api" / ".env").write_text("X=1\n")

@@ -537,6 +537,10 @@ def cmd_dev(args):
     if action == "stop":
         stop_services(task)
         return
+    if action == "start":  # check every repo before starting any, so a refusal leaves nothing half-started
+        for repo, cfg in data["repos"].items():
+            if checkout(repo, task).exists() and cfg.get("dev"):
+                guard_local(data, environment(data, repo, task), repo)
     for repo, cfg in data["repos"].items():
         path = checkout(repo, task)
         if not path.exists() or not cfg.get("dev"):
@@ -550,7 +554,6 @@ def cmd_dev(args):
         if pgid:
             say(f"{repo}: already running on port {port}")
             continue
-        guard_local(data, env, repo)
         if port != "-" and port_in_use(int(port)):
             fail(f"{repo}: port {port} is already in use by another program")
         log = STATE / "logs" / task / f"{repo}.log"
@@ -572,13 +575,13 @@ def cmd_test(args):
             fail("use: ws test [--task <name>] [repo...]")
         task, args = task_name(args[i + 1]), args[:i] + args[i + 2:]
     task_number(task)
+    repos = [r for r in pick(data, args) if data["repos"][r].get("test") and checkout(r, task).exists()]
+    for repo in repos:  # check every repo before testing any
+        guard_local(data, environment(data, repo, task), repo)
     results = {}
-    for repo in pick(data, args):
+    for repo in repos:
         cfg, path = data["repos"][repo], checkout(repo, task)
-        if not cfg.get("test") or not path.exists():
-            continue
         env = environment(data, repo, task)
-        guard_local(data, env, repo)
         say(f"--- {repo}: {cfg['test']}")
         started = time.time()
         code = subprocess.run(str(cfg["test"]), shell=True, cwd=path, env={**os.environ, **env}).returncode
