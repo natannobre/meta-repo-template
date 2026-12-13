@@ -38,8 +38,9 @@ yours; `bin/ws sync` stops with a clone error on the placeholders.
 
 ## Use it
 
-The quickest way is to paste this into the agent of your choice, with the
-paths of your own repositories:
+The quickest way is to paste this into the agent of your choice. Replace
+`~/code/my-workspace` with the folder where you want the workspace, and the
+two example paths with the absolute paths of your repositories, one per line:
 
 ```text
 Clone https://github.com/natannobre/meta-repo-template into ~/code/my-workspace
