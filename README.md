@@ -38,8 +38,8 @@ yours; `bin/ws sync` stops with a clone error on the placeholders.
 
 ## Use it
 
-The quickest way is to paste this into Claude Code or Codex, with the paths
-of your own repositories:
+The quickest way is to paste this into the agent of your choice, with the
+paths of your own repositories:
 
 ```text
 Clone https://github.com/natannobre/meta-repo-template into ~/code/my-workspace
