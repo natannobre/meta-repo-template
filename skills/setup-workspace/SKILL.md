@@ -131,7 +131,7 @@ as they are.
   `origin` later.
 - Show `git status` and a summary of the diff. On the person's yes, commit
   (`Set up the workspace for <product>`). Never push.
-- Report: the repositories, what the trial proved, what failed and why, the
+- Report in your reply, not in a file: the repositories, what the trial proved, what failed and why, the
   files copied (names only), the secrets still to set, the databases the
   trial left, and that new sessions should start at the root of this
   workspace.

@@ -183,6 +183,27 @@ guard:
         with self.assertRaises(OSError):
             socket.create_connection(("127.0.0.1", self.api_port), timeout=0.2).close()
 
+    def test_dev_records_the_stack_when_ps_is_not_available(self):
+        self.ws("sync")
+        tools = self.tmp / "tools"  # a PATH with everything dev needs except ps, as in a sandbox
+        tools.mkdir()
+        for name in ("sh", "git", "python3"):
+            (tools / name).symlink_to(shutil.which(name))
+        self.ws("dev", "start", env={"PATH": str(tools)})
+        self.assertTrue((self.root / ".ws" / "run" / "main" / "api.pid").is_file())
+        for _ in range(50):
+            try:
+                socket.create_connection(("127.0.0.1", self.api_port), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            self.fail("api did not start")
+        self.ws("dev", "stop")
+        time.sleep(0.5)
+        with self.assertRaises(OSError):
+            socket.create_connection(("127.0.0.1", self.api_port), timeout=0.2).close()
+
     def test_test_runs_every_repo_and_reports_failures(self):
         self.ws("sync")
         self.assertIn("api          pass", self.ws("test").stdout)

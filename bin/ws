@@ -315,7 +315,12 @@ def pid_file(task, repo):
 
 
 def started_at(pid):
-    result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
+    """When a process started, or "" if ps can't tell (a sandbox may forbid
+    it): the record is still written, so the stack can always be stopped."""
+    try:
+        result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
+    except OSError:
+        return ""
     return result.stdout.strip()
 
 
@@ -339,7 +344,7 @@ def running(task, repo):
         return None
     pgid, recorded = int(parts[0]), (parts[1].strip() if len(parts) > 1 else "")
     leader_start = started_at(pgid)
-    if leader_start and leader_start != recorded:
+    if recorded and leader_start and leader_start != recorded:
         path.unlink()  # that id now belongs to another program
         return None
     if not group_alive(pgid):
