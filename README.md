@@ -10,6 +10,10 @@ gitignored `apps/` and keep their own history, CI and permissions. The
 example is a made-up online store with three repositories: `api`, `web` and
 `worker`.
 
+The store doesn't exist. `workspace.yaml` points to placeholder repositories
+(`your-org/store-*`), so `apps/` stays empty until you replace them with
+yours; `bin/ws sync` stops with a clone error on the placeholders.
+
 ## Layout
 
 ```text
