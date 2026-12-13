@@ -3,7 +3,9 @@
 A starting point for a **meta-repository**: one repository that holds the
 map, the commands and the rules of a product split across several
 repositories, so every coding session with an agent (Claude Code, Codex,
-Cursor) starts from the whole product instead of from zero.
+Cursor) starts from the whole product instead of from zero. The article
+[How a meta-repository improves your coding sessions](https://natannobre.com/blog/how-a-meta-repository-improves-your-coding-sessions/)
+walks through it.
 
 It holds no product code. The product's repositories are cloned into a
 gitignored `apps/` and keep their own history, CI and permissions. The
